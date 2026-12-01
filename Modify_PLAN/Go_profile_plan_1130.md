@@ -1,6 +1,6 @@
 # Aether 6.1.2 TYcustom：打开 Go profile 接口和强制 GC 接口的计划（2026-11-30）
 
-状态：只是计划，代码还没改。
+状态：12-01 已按本计划改完代码和脚本（P1、P2、P3），未提交，集群上还没验证。§8 的第 1、2 步和第 4 步的本地部分已做完。12-01 加了 §6：采集脚本、强制 GC 脚本，以及部署脚本的改动。
 
 参考实现是 `Free5gc-TYcustom` 每个 NF 的 `cmd/main.go`（[profON 1122] 那几段）和 `internal/accesslog/schedstat.go`，以及采集脚本 `cloudlab/K8s/trace_cpu_sche_block_mutex_allNF_gctrace_allocM.sh`。
 
@@ -18,6 +18,8 @@
 9 个 NF：AMF、AUSF、UDM、UDR、PCF、NRF、SMF、NSSF，以及 UPF 的 `pfcp-agent`（Go 写的 pfcpiface）。UPF 的数据面 `bessd` 是 C++，不在范围内。
 
 **做法**：每个 NF 的 package main 里放一个文件 `debug_6060.go`，由它独占 `:6060`。8 个控制面 NF 用这个文件替换现有的 `gc_trigger.go`，UPF 新加这个文件。
+
+**脚本**（§6，12-01 加）：在 `cloudlab/K8s/Deploy_Aether/` 新写 `trace_allgoprofile_aether.sh`（照 free5gc 的 `trace_cpu_sche_block_mutex_allNF_gctrace_allocM.sh` 改）和 `force_gc_allNF_aether.sh`，并改 `Deploy_Aether_K8s.sh`，把这两个脚本传到 K8s 节点的 `~/`。
 
 **不改的东西**：不改 GC 设置（GOGC、GOMEMLIMIT 仍然只由 pod 环境变量决定）；不改 `MemProfileRate`；不改 Dockerfile、build / apply 脚本、chart。
 
@@ -171,17 +173,104 @@ curl -fsS -o mutex_udr_pre.pb.gz "http://$ip:6060/debug/pprof/mutex"
 
 ---
 
-## 6. 不在本计划里
+## 6. 实验脚本（12-01 加）
 
-- **采集脚本**：可以照 free5gc 的 `trace_cpu_sche_block_mutex_allNF_gctrace_allocM.sh` 改一个 Aether 版。要改 namespace（`aether-5gc`）、选 pod 的 label（Aether 是 `app=<nf>`）、NF 列表（加 nrf，UPF 单独处理）。等接口上线后再做。
-- **gctrace**：`GODEBUG=gctrace=1` 是 pod 环境变量，不是代码。noGC 模式下 `set_aether_noGC.sh` 已经会设；GC 打开时要另外设。
-- **UPF 进 noGC 脚本**：UPF 有了 `/gc`，但 `set_aether_noGC.sh`、`force_gc_allNF.sh` 都不含 UPF；而且现在 UPF 没部署（`omec-user-plane.enable: false`）。等 UPF 部署后再加。
+三个文件都在 `cloudlab/K8s/Deploy_Aether/`：
+
+| 文件 | 改动 | 作用 |
+|---|---|---|
+| `trace_allgoprofile_aether.sh` | 新写 | 在一轮负载期间，采集每个 NF `:6060` 上的 Go profile |
+| `force_gc_allNF_aether.sh` | 新写 | 让每个 NF 的每个 pod 做一次完整 GC，全部做完才返回 |
+| `Deploy_Aether_K8s.sh` | 修改 | 把上面两个脚本传到 K8s 节点的 `~/` |
+
+两个新脚本都在 K8s 节点上运行。和 free5gc 的脚本一样，它们只用 kubectl 查 pod 信息（和读 gctrace 日志），用 curl 直接访问 pod IP 的 `:6060`；不用 kubectl exec，也不重启 pod。
+
+### 6.1 `trace_allgoprofile_aether.sh`
+
+照 `cloudlab/K8s/trace_cpu_sche_block_mutex_allNF_gctrace_allocM.sh` 改。用法、采集顺序、输出文件名和格式都不变，free5gc 的分析方法可以直接用：
+
+```bash
+./trace_allgoprofile_aether.sh 15 RQ1000_UE1000     # <窗口秒数> [label]
+```
+
+**和 free5gc 脚本相同的部分**：
+- 顺序：PRE 快照 → 打开 N 秒的 CPU profile + trace 窗口 → 窗口一结束就取 AFTER 快照 → 等 trace 下载完 → 从 pod 日志取 gctrace 行；
+- 累计量（schedstat、block、mutex、`heap?debug=1` 里的 MemStats、allocs）在 PRE、AFTER 各取一次；区间量（CPU profile、trace）只在窗口内取一次；
+- 输出：每个 NF 17 个文件（`sched_/block_/mutex_/heap_/allocs_/meta_<nf>_{pre,after}_<label>`、`trace_<nf>_<label>.{out,json}`、`cpu_<nf>_<label>.{pb.gz,json}`、`gctrace_<nf>_<label>.log`），每轮再加一个 `window_<label>.json`；默认放在 `~/prof_trace`；
+- setup 阶段的检查：用 `cmdline` 探测 `:6060`；schedstat 有没有；block、mutex 有没有样本；`heap?debug=1` 里有没有 `# TotalAlloc`；`MemProfileRate` 是不是 0；
+- 已有同名 label 的文件就拒绝运行；最后打印每个累计量实际覆盖的时间区间和 MemStats 的差值。
+
+**要改的部分**：
+
+| 项 | free5gc 脚本 | Aether 脚本 |
+|---|---|---|
+| namespace | `free5gc` | `aether-5gc` |
+| 找 pod | 先按 label `app.kubernetes.io/name=<nf>` 找，找不到再按名字匹配；取第一个 pod | 按 label `app=<nf>` 找（chart `_helpers.tpl` 的 `metadata_labels`，UPF 也是 `app=upf`），跳过正在删除的 pod。某个 NF 有不止一个 pod 时，列出这些 pod 后退出，不悄悄只采第一个 |
+| 默认 NF | `amf ausf udm udr pcf smf upf nssf chf` | `amf ausf udm udr pcf nrf smf nssf`：Aether 没有 CHF；加上 NRF（本计划给 NRF 也打开了采样）；UPF 现在没部署，所以不放进默认，部署后用 `NFS="... upf"` 加上 |
+| 允许的 NF | 上面 9 个 | `amf ausf udm udr pcf nrf smf nssf upf` |
+| gctrace 检查 | pod spec 里没有 `GODEBUG=...gctrace=1` 就拒绝运行（默认 `REQUIRE_GCTRACE=1`） | 检查方法不变，默认改成只警告（`REQUIRE_GCTRACE=0`）。原因：现在只有 `set_aether_noGC.sh` 会设 `GODEBUG=gctrace=1`，它的 `gc-on` 会把这个变量去掉，所以 GC 打开的实验都没有 gctrace；默认拒绝的话，每次都得手动把开关设成 0 |
+| 从哪个容器取 gctrace | `--all-containers` | 只取 NF 自己的容器：`-c <nf>`；UPF 是 `-c pfcp-agent`（UPF pod 里另外还有 bessd 等 4 个容器） |
+| 头部注释 | 各代镜像的历史（1002v8、1026、profON 等），以及 upf 用 go1.21.8、trace 是旧格式 | 删掉这些历史，改成：需要 P1/P2 之后的镜像（有 `debug_6060.go`）；9 个 NF 都用 go1.27.1 编译，trace 格式相同；schedstat 的代码在 `debug_6060.go` 里；强制 GC 用 `force_gc_allNF_aether.sh` |
+| 基线说明 | 引用 free5gc 0904 的基线数字 | Aether 没有现成的基线：同一个 RQ 另跑一轮不开本脚本的，比较 PacketRusher 时延和 HTTP_log |
+
+注意：
+- 旧镜像（只有 `gc_trigger.go`）的 `:6060` 上没有 pprof，`cmdline` 探测会失败，脚本在 setup 阶段就退出，并提示镜像不对。
+- schedstat 的 `count`、`total_sec` 要乘 8，依据是 runtime 的 `gTrackingPeriod = 8`：go1.25 在 `runtime/runtime2.go:516`；go1.27.1 在 `runtime/runtime2.go:600`，仍是 8（12-01 核对）。
+
+### 6.2 `force_gc_allNF_aether.sh`
+
+```bash
+./force_gc_allNF_aether.sh && ./trace_allgoprofile_aether.sh 15 RQ1000_UE1000
+```
+
+- 对每个 NF 的每个运行中的 pod（有多个副本就全部做）请求 `GET http://<podIP>:6060/gc`。`/gc` 要等 `runtime.GC()` 做完才回复，所以脚本返回时所有 GC 都已经结束；
+- 每个 pod 打印一行：NF、pod、`gogc`、`auto_gc`、GC 前后的 heap（MiB），都取自 `/gc` 的回复；
+- 只在两种情况下算失败：某个 NF 没有运行中的 pod；某个 pod 的请求失败。出现任何一种都打印 `GC NOT CONFIRMED` 并 exit 1；
+- GC 开着、关着都能用：不检查 `gogc` 是不是 off，也不检查 `auto_gc` 是不是 0；
+- 默认 NF 同 §6.1（`nrf amf ausf nssf pcf smf udm udr`），可以用 `GC_NFS` 改；UPF 部署后再加 `upf`；
+- 现在的 noGC 镜像（`gc_trigger.go`）已经有 `/gc`，所以这个脚本不用等 P1 就能用。
+
+和 `Update_Aether/noGC/force_gc_allNF.sh` 的关系：那个脚本只用于 noGC 实验。只要 GC 没关（`gogc` 不是 off），或者进程自己做过 GC（`auto_gc>0`），它就判失败，用来确认 noGC 设置还在。noGC 实验继续用它，新脚本不取代它。
+
+和 free5gc 的 `force_gcon_allNF.sh` 的区别：free5gc 请求的是 `heap?gc=1`，而且每个 NF 只做第一个 pod；这里请求 `/gc`（回复里直接有 `gogc`、`auto_gc`，不用解析 MemStats），并且每个 pod 都做。
+
+### 6.3 `Deploy_Aether_K8s.sh`
+
+照 `Free5gc_K8s_Setup.sh` 里 `HOME_FILES` 的做法改：
+
+1. Config 区加：
+   ```bash
+   # Experiment tools: uploaded to the remote home, not run.
+   HOME_FILES=(
+     "${SCRIPT_DIR}/trace_allgoprofile_aether.sh"   # Go profiles of every NF over one run (:6060)
+     "${SCRIPT_DIR}/force_gc_allNF_aether.sh"       # one full GC in every NF pod (:6060/gc)
+   )
+   ```
+2. Step 0：本地文件检查的循环里加上 `"${HOME_FILES[@]}"`；远端命令检查里加上 `curl`，因为两个脚本都用 curl 访问 pod IP。
+3. Step 4：在上传 `collect_HTTPDBAMFPFCPlog_Aether.sh` 之后加：
+   ```bash
+   echo "[4/9] Local: upload trace / force-GC scripts to ~ (not run)"
+   REMOTE_TOOLS=""
+   for file in "${HOME_FILES[@]}"; do
+     scp -i "$SSH_KEY" "$file" "${REMOTE_HOST}:"
+     REMOTE_TOOLS+=" ~/$(basename "$file")"
+   done
+   run_remote "chmod +x${REMOTE_TOOLS}"
+   ```
+   scp 的目标写成 `"${REMOTE_HOST}:"`（冒号后面为空，就是登录目录），不写 `~/`。理由见 `Free5gc_K8s_Setup.sh` 第 317-319 行的注释：SFTP 模式的 scp 要服务器支持扩展才会展开 `~`。
 
 ---
 
-## 7. 验证
+## 7. 不在本计划里
 
-1. **本地编译**：用 Go 1.27.1 交叉编译 9 个 NF（GOOS=linux），`profileSampling` 设为 true、false 各编一次。
+- **gctrace**：`GODEBUG=gctrace=1` 是 pod 环境变量，不是代码。noGC 模式下 `set_aether_noGC.sh` 已经会设；GC 打开时要另外设（例如 `kubectl -n aether-5gc set env deploy/<nf> -c <nf> GODEBUG=gctrace=1`，会重启 pod，要先改 NRF）。所以 `trace_allgoprofile_aether.sh` 默认只警告（§6.1）。
+- **UPF 进 noGC 脚本**：UPF 有了 `/gc`，但 `set_aether_noGC.sh`、`force_gc_allNF.sh` 都不含 UPF；而且现在 UPF 没部署（`omec-user-plane.enable: false`）。等 UPF 部署后再加。§6 两个新脚本的默认 NF 里也不含 UPF。
+
+---
+
+## 8. 验证
+
+1. **本地编译**：用 Go 1.27.1 交叉编译 9 个 NF（GOOS=linux），`profileSampling` 设为 true、false 各编一次。顺便核对 go1.27.1 的 `runtime/runtime2.go` 里 `gTrackingPeriod` 是否仍是 8（§6.1）。
 2. **本地跑一次**：写一个只含 `debug_6060.go` 的小程序，依次请求每个接口，确认：
    - `/gc` 的回复和原来一样有 4 行；
    - `/debug/pprof/heap?gc=1` 之后 MemStats 里的 `NumForcedGC` 加 1；
@@ -191,13 +280,16 @@ curl -fsS -o mutex_udr_pre.pb.gz "http://$ip:6060/debug/pprof/mutex"
    - `Update_Aether/noGC/force_gc_allNF.sh` 照常通过；
    - 每个 NF 的 `:6060/debug/pprof/cmdline` 能访问，`/debug/schedstat` 有 `count`；
    - 跑一轮负载后，`mutex`、`block` profile 有样本。
+4. **脚本**（§6）：
+   - 本地：三个脚本都过一遍 `bash -n`；用第 2 步的小程序加一个假的 kubectl，把两个新脚本各跑一遍，确认输出的文件名、JSON 字段和 free5gc 脚本的一致；
+   - 集群：跑完 `Deploy_Aether_K8s.sh` 后，`~/` 下有这两个脚本且可执行；`force_gc_allNF_aether.sh` 对 8 个 NF 都打印 done；空闲时跑一次 `trace_allgoprofile_aether.sh 5 test`，每个 NF 17 个文件都在，外加 `window_test.json`。
 
 ---
 
-## 8. 实施顺序
+## 9. 实施顺序
 
-1. **P1**：8 个控制面 NF 的 `gc_trigger.go` → `debug_6060.go`，改 §3.4 的注释，出镜像，按 §7 验证。
+1. **P1**：8 个控制面 NF 的 `gc_trigger.go` → `debug_6060.go`，改 §3.4 的注释，出镜像，按 §8 验证。
 2. **P2**：UPF 加 `debug_6060.go`，跟 P1 同一次 build（build 脚本每次都会编 UPF），等 UPF 部署后再验证。
-3. **P3**（可选）：Aether 版的采集脚本（§6）。
+3. **P3**：§6 的三个文件。`force_gc_allNF_aether.sh` 只用到 `/gc`，现在的镜像就能用，可以先做；`trace_allgoprofile_aether.sh` 要等 P1 的镜像上线后，才能在集群上验证。
 
 和日志计划（`Log_PLAN_1125.md`）相互独立，可以放进同一个镜像。两个开关也各管各的：日志开关是 `internal/accesslog/switch.go` 的 `Enabled`，采样开关是 `debug_6060.go` 的 `profileSampling`。

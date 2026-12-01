@@ -3,7 +3,7 @@
 # only after every GC has finished; exit 1 = do NOT start the next run.
 #   bash force_gc_allNF.sh && <start the next run>
 #
-# GET :6060/gc (gc_trigger.go) inside each NF pod. Checks per NF:
+# GET :6060/gc (debug_6060.go) inside each NF pod. Checks per NF:
 #   - the request succeeded   otherwise: not the noGC image, or the pod is restarting
 #   - gogc off                GC is off in the process (set_aether_noGC.sh; a helm
 #                             upgrade turns it back on in amf and smf)
