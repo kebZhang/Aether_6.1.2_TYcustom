@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2019 Intel Corporation
+*       text    eol=lf
+*.bess  text    diff=python
+*.jpg   binary
+bess/core/testdata/test-pktcaptures/* -text

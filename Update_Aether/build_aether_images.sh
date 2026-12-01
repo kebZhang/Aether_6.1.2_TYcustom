@@ -1,6 +1,7 @@
 #!/bin/bash
-# Run on machine A (build machine). Builds one image per NF in NFS from the
-# Aether_6.1.2_TYcustom checkout this script lives in, and saves them all into one tar.
+# Run on machine A (build machine). Builds one image per NF in NFS plus the UPF
+# (upf-bess + upf-pfcp) from the Aether_6.1.2_TYcustom checkout this script lives
+# in, and saves them all into one tar.
 #   ./build_aether_images.sh <TAG>        e.g. ./build_aether_images.sh NF8HTTP_1108
 set -euo pipefail
 
@@ -11,8 +12,16 @@ OUT=/local/aether-$TAG.tar                       # outside the repo, so git neve
 # Images are named ghcr.io/omec-project/5gc-<nf>:<TAG> because the chart builds
 # every image as <images.repository><images.tags.X> with one shared repository
 # prefix (the init container uses it too), so only the tag is overridden on B.
+# Same for the UPF: ghcr.io/omec-project/upf-bess:<TAG>, upf-pfcp:<TAG>.
 HERE="$(cd "$(dirname "$0")" && pwd)"            # <repo>/Update_Aether
 SRC="$(dirname "$HERE")"                         # repo root = build context
+UPF_SRC="$SRC/NFs/upf"                           # omec-project/upf v2.6.3, its own Dockerfile and build context
+
+# The BESS build runs ./build.py and copies bin/bessd, a symlink. A checkout
+# without symlinks / exec bits (e.g. a Windows copy) would give a broken image.
+if [ ! -L "$UPF_SRC/bess/bin/bessd" ] || [ ! -x "$UPF_SRC/bess/build.py" ]; then
+  echo "ERROR: $UPF_SRC has no symlinks / exec bits: use a git checkout on Linux"; exit 1
+fi
 
 # Install Docker (official get.docker.com script, includes BuildKit) if missing
 if ! command -v docker >/dev/null; then
@@ -29,6 +38,17 @@ for nf in $NFS; do
   [ "$nf" = webui ] && bin=webconsole            # chart runs "webconsole -cfg ..."
   img=ghcr.io/omec-project/5gc-$nf:$TAG
   $DOCKER build -f "$HERE/Dockerfile.nf" --build-arg NF=$nf --build-arg BIN=$bin -t "$img" "$SRC"
+  IMAGES="$IMAGES $img"
+done
+
+# UPF: the upstream Dockerfile's targets "bess" (BESS data plane) and "pfcp"
+# (PFCP agent). CPU=haswell is the Dockerfile default (the Makefile's "native"
+# would tie bessd to A's CPU). The first BESS build compiles DPDK and takes long;
+# later builds reuse the cached layers unless bess/ changed.
+for t in bess pfcp; do
+  img=ghcr.io/omec-project/upf-$t:$TAG
+  $DOCKER build -f "$UPF_SRC/Dockerfile" --target $t --build-arg CPU=haswell \
+    --build-arg MAKEFLAGS=-j"$(nproc)" -t "$img" "$UPF_SRC"
   IMAGES="$IMAGES $img"
 done
 

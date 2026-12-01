@@ -9,8 +9,8 @@
 | 文件 | 在哪台机器用 | 作用 |
 |---|---|---|
 | `Dockerfile.nf` | A | 编译单个 NF 的镜像。build context 是仓库根目录 |
-| `build_aether_images.sh` | A | 参数是 tag。逐个编译 `NFS` 里列的 NF，最后打成一个 tar 包 `/local/aether-<tag>.tar` |
-| `apply_aether_images.sh` | B | 参数是 tar 包。把镜像导入 K8s，执行 helm upgrade 换成新 tag，再等 NF 重新注册到 NRF |
+| `build_aether_images.sh` | A | 参数是 tag。逐个编译 `NFS` 里列的 NF，再用 `NFs/upf/Dockerfile` 编译 UPF 的 `upf-bess`、`upf-pfcp` 两个镜像，最后打成一个 tar 包 `/local/aether-<tag>.tar` |
+| `apply_aether_images.sh` | B | 参数是 tar 包。把镜像导入 K8s，执行 helm upgrade 换成新 tag，UPF 也一起换，再等 NF 重新注册到 NRF |
 
 下面以 tag `NF8HTTP_1108` 为例，`<A>`、`<B>` 换成两台机器的地址。
 
@@ -37,6 +37,9 @@ cd /local/Aether_6.1.2_TYcustom/Update_Aether
 
 参数就是 tag，每次编译都用一个新的 tag。编译完会生成 `/local/aether-NF8HTTP_1108.tar`。
 
+UPF（`NFs/upf/`）每次都会一起编译，tar 里除了 8 个 NF，还有 `upf-bess:<tag>` 和 `upf-pfcp:<tag>`。
+第一次编译 BESS 要从源码编译 DPDK，很慢；之后只要 `bess/` 没改，就会直接用 docker 缓存。只改了 `pfcpiface/` 时，只会重新编译 pfcp。
+
 ## 3. C：从 A 下载 tar，再上传到 B
 
 ```bash
@@ -54,11 +57,17 @@ cd /local/aether
 ./apply_aether_images.sh aether-NF8HTTP_1108.tar
 ```
 
-最后一行会打印每个 pod 用的镜像，确认 8 个 NF 显示的都是 `...:NF8HTTP_1108`。之后照常进 PacketRusher pod 运行 `./entry_aether.sh`。
+最后会打印每个 pod 里所有容器用的镜像，确认 8 个 NF 显示的都是 `...:NF8HTTP_1108`。
+如果部署了 UPF，`upf-0` 的几个容器显示的应该是 `upf-bess:NF8HTTP_1108` 和 `upf-pfcp:NF8HTTP_1108`。之后照常进 PacketRusher pod 运行 `./entry_aether.sh`。
 
-以前 `NFS` 只有 6 个 NF 时编的 tar（比如 `aether-NF8HTTP_1108.tar`）里没有 nssf、smf。apply 会在 helm upgrade 之前报 `has no 5gc-nssf:...` 并退出，什么都不改。这种 tar 要用现在的脚本重新编译。
+旧脚本编的 tar 缺镜像：只有 6 个 NF 时编的（比如 `aether-NF8HTTP_1108.tar`）没有 nssf、smf，加 UPF 之前编的没有 `upf-bess`、`upf-pfcp`。apply 会在 helm upgrade 之前报 `has no ...` 并退出，什么都不改。这种 tar 要用现在的脚本重新编译。
 
 ## 注意
+
+- **UPF 目前没有部署**：`cloudlab/K8s/Deploy_Aether/aether-sdcore-values.yaml` 里 `omec-user-plane.enable: false`。
+  这时 apply 对 UPF 只会导入镜像、设好 tag，并打印 `NOTE: ... no UPF is deployed`。要真正跑 UPF，需要先在部署配置里启用它。
+- **UPF 源码的符号链接和可执行权限**：`NFs/upf` 有 2 个符号链接和 30 个可执行文件，已经在 git 索引里设好，Linux 上 clone 下来就是对的。
+  新增需要可执行的文件时，要执行 `git update-index --chmod=+x <文件>`，原因见 `NFs/upf/SOURCE_VERSION.md`。
 
 - **改了 `shared-libs/` 里的库**：要在每个用到它的 NF 的 `go.mod` 里加一行 `replace`，例如 `replace github.com/omec-project/openapi/v2 => ../../shared-libs/openapi@v2.2.4`，否则编译时用的仍是从网上下载的官方版本，改动不会生效。只改 `NFs/` 下的代码不用加。
 - **回退到官方镜像**：在 B 上执行一次 helm upgrade，不带 `--set`：

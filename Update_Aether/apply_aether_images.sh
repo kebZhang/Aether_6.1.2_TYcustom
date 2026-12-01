@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run on machine B (K8s node). Imports the tar from build_aether_images.sh and
-# points the sd-core release at the new tags.
+# points the sd-core release (8 NFs + UPF) at the new tags.
 #   ./apply_aether_images.sh <tar>        e.g. ./apply_aether_images.sh aether-NF8HTTP_1108.tar
 set -euo pipefail
 
@@ -15,11 +15,11 @@ case "$name" in
   *) echo "ERROR: expected aether-<TAG>.tar (as written by build_aether_images.sh), got: $name"; exit 1 ;;
 esac
 
-# Every NF in NFS must be in the tar. A tar built when NFS had only 6 NFs
-# (e.g. aether-NF8HTTP_1108.tar) has no nssf/smf: stop here, before helm upgrade.
+# Every image must be in the tar: 5gc-<nf> for each NF in NFS, upf-bess, upf-pfcp.
+# An older tar (6 NFs, or no UPF) stops here, before helm upgrade.
 manifest=$(tar -xOf "$TAR" manifest.json)
-for nf in $NFS; do
-  grep -q "5gc-$nf:$TAG\"" <<< "$manifest" || { echo "ERROR: $name has no 5gc-$nf:$TAG -- rebuild it with build_aether_images.sh"; exit 1; }
+for img in $(printf '5gc-%s ' $NFS) upf-bess upf-pfcp; do
+  grep -q "$img:$TAG\"" <<< "$manifest" || { echo "ERROR: $name has no $img:$TAG -- rebuild it with build_aether_images.sh"; exit 1; }
 done
 
 # 1. Import into the node's container runtime
@@ -32,15 +32,23 @@ esac
 
 # 2. helm upgrade: same chart / version / values as Deploy_Aether_K8s.sh, plus the new tags.
 #    pullPolicy stays IfNotPresent, so the imported images are used without pulling.
+#    The UPF is the bess-upf subchart, alias omec-user-plane.
 SETS=""
 for nf in $NFS; do
   SETS="$SETS --set 5g-control-plane.images.tags.$nf=5gc-$nf:$TAG"
 done
+SETS="$SETS --set omec-user-plane.images.tags.bess=upf-bess:$TAG --set omec-user-plane.images.tags.pfcp=upf-pfcp:$TAG"
 helm -n aether-5gc upgrade sd-core oci://ghcr.io/omec-project/sd-core --version 6.1.2 -f "$VALUES" $SETS
 
 # 3. Wait for the new pods, then for NRF registration
 for nf in $NFS; do
   kubectl -n aether-5gc rollout status deploy/$nf --timeout=300s
 done
+# StatefulSet "upf" exists only when omec-user-plane.enable is true in the values
+if kubectl -n aether-5gc get statefulset upf >/dev/null 2>&1; then
+  kubectl -n aether-5gc rollout status statefulset/upf --timeout=300s
+else
+  echo "NOTE: UPF images imported, but no UPF is deployed (omec-user-plane.enable: false in $VALUES)"
+fi
 python3 /local/aether/aether_webui.py --namespace aether-5gc wait-nrf --timeout 300
-kubectl -n aether-5gc get pods -o custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image
+kubectl -n aether-5gc get pods -o custom-columns='NAME:.metadata.name,IMAGES:.spec.containers[*].image'
