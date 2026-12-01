@@ -31,7 +31,7 @@ import (
 	"github.com/omec-project/udm/internal/accesslog"
 )
 
-const sbiConnsPerPeer = 8
+const sbiConnsPerPeer = 1 // [OFF 1201] was 8; set back to 8 for 8 connections per peer
 
 type multiConnTransport struct {
 	slots   []http.RoundTripper
