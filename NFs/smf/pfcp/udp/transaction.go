@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/omec-project/smf/internal/pfcplog"
 	"github.com/omec-project/smf/logger"
 	"github.com/wmnsk/go-pfcp/message"
 )
@@ -101,6 +102,18 @@ type Transaction struct {
 	SequenceNumber uint32
 	MessageType    uint8
 	TxType         TransactionType
+
+	// [logON 1130] PFCP_log. Only set when pfcplog.Enabled.
+	// SendingRequest: the tx line, written when startTxLifeCycle ends.
+	seid       uint64       // SEID in the request header
+	sendStart  int64        // SendPfcp entered
+	reqWritten int64        // first WriteToUDP returned (tx goroutine only)
+	attempts   uint8        // WriteToUDP calls (tx goroutine only)
+	rspRecv    atomic.Int64 // the read goroutine got the response; stored before ReceiveValidResponse
+	// SendingResponse: the rx line of the request this answers, written as soon
+	// as the first WriteToUDP returned -- not when the transaction ends, which is
+	// only when the 15 s response timer fires.
+	rxRec *pfcplog.Record
 }
 
 func NewTransaction(pfcpMSG message.Message, binaryMSG []byte, Conn *net.UDPConn, DestAddr *net.UDPAddr, eventData interface{}) *Transaction {
@@ -143,6 +156,12 @@ func (transaction *Transaction) Start() error {
 				logger.PfcpLog.Warnf("request transaction [%d]: %s", transaction.SequenceNumber, err)
 				return err
 			}
+			if pfcplog.Enabled { // [logON 1130] req_written, attempts
+				transaction.attempts++
+				if transaction.reqWritten == 0 {
+					transaction.reqWritten = pfcplog.Now()
+				}
+			}
 
 			select {
 			case event := <-transaction.EventChannel:
@@ -167,6 +186,11 @@ func (transaction *Transaction) Start() error {
 			if err != nil {
 				logger.PfcpLog.Warnf("response transaction [%d]: sending error", transaction.SequenceNumber)
 				return err
+			}
+			if rec := transaction.rxRec; rec != nil { // [logON 1130] rx line on the first write
+				transaction.rxRec = nil
+				rec.RspWritten = pfcplog.Now()
+				pfcplog.Log(*rec)
 			}
 
 			select {

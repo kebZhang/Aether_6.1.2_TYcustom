@@ -25,6 +25,7 @@ import (
 	"github.com/omec-project/udm/eventexposure"
 	"github.com/omec-project/udm/factory"
 	"github.com/omec-project/udm/httpcallback"
+	"github.com/omec-project/udm/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/udm/logger"
 	"github.com/omec-project/udm/metrics"
 	"github.com/omec-project/udm/nfregistration"
@@ -111,6 +112,11 @@ func (udm *UDM) Start() {
 	logger.InitLog.Infoln("server started")
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 
 	eventexposure.AddService(router)
 	httpcallback.AddService(router)
@@ -150,6 +156,7 @@ func (udm *UDM) Start() {
 	go func() {
 		<-signalChannel
 		udm.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

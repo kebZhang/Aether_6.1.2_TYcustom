@@ -17,6 +17,7 @@ import (
 
 	nssfContext "github.com/omec-project/nssf/context"
 	"github.com/omec-project/nssf/factory"
+	"github.com/omec-project/nssf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/nssf/logger"
 	"github.com/omec-project/nssf/metrics"
 	"github.com/omec-project/nssf/nfregistration"
@@ -97,6 +98,11 @@ func (nssf *NSSF) Start() {
 	logger.InitLog.Infoln("server started")
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 
 	nssaiavailability.AddService(router)
 	nsselection.AddService(router)
@@ -124,6 +130,7 @@ func (nssf *NSSF) Start() {
 	go func() {
 		<-signalChannel
 		nssf.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

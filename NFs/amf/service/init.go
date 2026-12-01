@@ -26,6 +26,7 @@ import (
 	"github.com/omec-project/amf/eventexposure"
 	"github.com/omec-project/amf/factory"
 	"github.com/omec-project/amf/httpcallback"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/location"
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/amf/metrics"
@@ -131,6 +132,11 @@ func (amf *AMF) Start() {
 	var err error
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 	router.Use(cors.New(cors.Config{
 		AllowMethods: []string{"GET", "POST", "OPTIONS", "PUT", "PATCH", "DELETE"},
 		AllowHeaders: []string{
@@ -271,6 +277,7 @@ func (amf *AMF) Start() {
 	go func() {
 		<-signalChannel
 		amf.Terminate(cancelServices, &wg, tracerProvider)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

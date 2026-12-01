@@ -12,6 +12,7 @@ import (
 	"time"
 
 	amf_context "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/Npcf_AMPolicyControl"
@@ -20,6 +21,9 @@ import (
 )
 
 func AMPolicyControlCreate(ctx context.Context, ue *amf_context.AmfUe, anType models.AccessType) (*models.ProblemDetails, error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("PCF_am-policy-create")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP POST pcf/policies")
 	defer span.End()
 

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	amfContext "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/nas/v2/nasType"
 	"github.com/omec-project/openapi/v2"
@@ -40,6 +41,9 @@ func servingNetworkPlmnID(ue *amfContext.AmfUe, servedGuami models.Guami) *model
 func SendUEAuthenticationAuthenticateRequest(ctx context.Context, ue *amfContext.AmfUe,
 	resynchronizationInfo *models.ResynchronizationInfo,
 ) (*models.UEAuthenticationCtx, *models.ProblemDetails, error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("AUSF_ue-authentications")()
+	}
 	configuration := Nausf_UEAuthentication.NewConfiguration()
 	serverConfig := &configuration.Servers[0]
 	if apiRootVar, exists := serverConfig.Variables["apiRoot"]; exists {
@@ -98,6 +102,9 @@ func SendUEAuthenticationAuthenticateRequest(ctx context.Context, ue *amfContext
 func SendAuth5gAkaConfirmRequest(ctx context.Context, ue *amfContext.AmfUe, resStar string) (
 	*models.ConfirmationDataResponse, *models.ProblemDetails, error,
 ) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("AUSF_5g-aka-confirmation")()
+	}
 	var ausfUri string
 	if confirmUri, err := url.Parse(ue.AuthenticationCtx.Links["link"].Link.GetHref()); err != nil {
 		return nil, nil, err

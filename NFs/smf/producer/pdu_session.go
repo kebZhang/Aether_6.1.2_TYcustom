@@ -680,7 +680,7 @@ func HandlePDUSessionSMContextRelease(eventData interface{}) error {
 		return nil
 	}
 
-	PFCPResponseStatus := <-smContext.SBIPFCPCommunicationChan
+	PFCPResponseStatus := smContext.WaitPFCPResult() // [logON 1130] was <-smContext.SBIPFCPCommunicationChan
 
 	switch PFCPResponseStatus {
 	case smf_context.SessionReleaseSuccess:
@@ -977,7 +977,7 @@ func HandlePduSessN1N2TransFailInd(eventData interface{}) error {
 	}
 
 	// Listening PFCP modification response.
-	PFCPResponseStatus := <-smContext.SBIPFCPCommunicationChan
+	PFCPResponseStatus := smContext.WaitPFCPResult() // [logON 1130] was <-smContext.SBIPFCPCommunicationChan
 
 	httpResponse = HandlePFCPResponse(smContext, PFCPResponseStatus)
 	txn.Rsp = httpResponse

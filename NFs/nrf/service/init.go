@@ -18,6 +18,7 @@ import (
 	"github.com/omec-project/nrf/dbadapter"
 	"github.com/omec-project/nrf/discovery"
 	"github.com/omec-project/nrf/factory"
+	"github.com/omec-project/nrf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/nrf/logger"
 	"github.com/omec-project/nrf/management"
 	"github.com/omec-project/nrf/metrics"
@@ -96,6 +97,11 @@ func (nrf *NRF) Start() {
 	dbadapter.ConnectToDBClient(config.MongoDBName, config.MongoDBUrl, config.MongoDBStreamEnable, config.NfProfileExpiryEnable)
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 
 	accesstoken.AddService(router)
 	discovery.AddService(router)
@@ -110,6 +116,7 @@ func (nrf *NRF) Start() {
 		// Waiting for other NFs to deregister
 		time.Sleep(2 * time.Second)
 		nrf.Terminate()
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

@@ -22,6 +22,7 @@ import (
 	"github.com/omec-project/ausf/consumer"
 	ausfContext "github.com/omec-project/ausf/context"
 	"github.com/omec-project/ausf/factory"
+	"github.com/omec-project/ausf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/ausf/logger"
 	"github.com/omec-project/ausf/metrics"
 	"github.com/omec-project/ausf/nfregistration"
@@ -99,6 +100,11 @@ func (ausf *AUSF) Start() {
 	logger.InitLog.Infoln("server started")
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 	ueauthentication.AddService(router)
 	callback.AddService(router)
 
@@ -130,6 +136,7 @@ func (ausf *AUSF) Start() {
 	go func() {
 		<-signalChannel
 		ausf.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

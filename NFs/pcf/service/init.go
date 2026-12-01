@@ -27,6 +27,7 @@ import (
 	pcfContext "github.com/omec-project/pcf/context"
 	"github.com/omec-project/pcf/factory"
 	"github.com/omec-project/pcf/httpcallback"
+	"github.com/omec-project/pcf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/pcf/internal/notifyevent"
 	"github.com/omec-project/pcf/logger"
 	"github.com/omec-project/pcf/metrics"
@@ -106,6 +107,11 @@ func (pcf *PCF) setLogLevel() {
 func (pcf *PCF) Start() {
 	logger.InitLog.Infoln("server started")
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 
 	bdtpolicy.AddService(router)
 	smpolicy.AddService(router)
@@ -162,6 +168,7 @@ func (pcf *PCF) Start() {
 	go func() {
 		<-signalChannel
 		pcf.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

@@ -29,6 +29,8 @@ import (
 	smfContext "github.com/omec-project/smf/context"
 	"github.com/omec-project/smf/eventexposure"
 	"github.com/omec-project/smf/factory"
+	"github.com/omec-project/smf/internal/accesslog" // [logON 1130]
+	"github.com/omec-project/smf/internal/pfcplog"   // [logON 1130]
 	"github.com/omec-project/smf/logger"
 	"github.com/omec-project/smf/metrics"
 	"github.com/omec-project/smf/nfregistration"
@@ -168,6 +170,8 @@ func (smf *SMF) Start() {
 	go func() {
 		<-signalChannel
 		smf.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
+		pfcplog.Flush()   // [logON 1130] and the PFCP_log records
 		os.Exit(0)
 	}()
 	wg.Add(3)
@@ -265,6 +269,11 @@ func (smf *SMF) Start() {
 		go upf.ProbeInactiveUpfs()
 	}()
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 	oam.AddService(router)
 	callback.AddService(router)
 	for _, serviceName := range factory.SmfConfig.Configuration.ServiceNameList {

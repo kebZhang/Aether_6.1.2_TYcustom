@@ -20,6 +20,7 @@ import (
 	udrContext "github.com/omec-project/udr/context"
 	"github.com/omec-project/udr/datarepository"
 	"github.com/omec-project/udr/factory"
+	"github.com/omec-project/udr/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/udr/logger"
 	"github.com/omec-project/udr/metrics"
 	"github.com/omec-project/udr/nfregistration"
@@ -112,6 +113,11 @@ func (udr *UDR) Start() {
 	logger.InitLog.Infoln("server started")
 
 	router := utilLogger.NewGinWithZap(logger.GinLog)
+	// [logON 1130] HTTP_log server lines. Must stay before every AddService:
+	// gin Use only affects routes registered after it.
+	if accesslog.Enabled {
+		router.Use(accesslog.InboundLogger())
+	}
 
 	datarepository.AddService(router)
 
@@ -140,6 +146,7 @@ func (udr *UDR) Start() {
 	go func() {
 		<-signalChannel
 		udr.Terminate(cancelServices, &wg)
+		accesslog.Flush() // [logON 1130] write out the log lines still queued
 		os.Exit(0)
 	}()
 

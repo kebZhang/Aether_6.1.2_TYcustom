@@ -11,6 +11,7 @@ import (
 	"time"
 
 	amf_context "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/Nudm_UECM"
@@ -38,6 +39,9 @@ func ensureRatType(ue *amf_context.AmfUe, accessType models.AccessType) models.R
 func UeCmRegistration(ctx context.Context, ue *amf_context.AmfUe, accessType models.AccessType, initialRegistrationInd bool) (
 	*models.ProblemDetails, error,
 ) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_uecm-registration")()
+	}
 	configuration := Nudm_UECM.NewConfiguration()
 	serverConfig := &configuration.Servers[0]
 	if apiRootVar, exists := serverConfig.Variables["apiRoot"]; exists {

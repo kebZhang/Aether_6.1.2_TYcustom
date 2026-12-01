@@ -12,6 +12,7 @@ import (
 
 	"github.com/omec-project/amf/context"
 	"github.com/omec-project/amf/gmm"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/nas/v2"
 	"github.com/omec-project/openapi/v2/models"
 	"github.com/omec-project/util/fsm"
@@ -23,6 +24,17 @@ import (
 var tracer = otel.Tracer("amf/nas")
 
 func Dispatch(ctx ctxt.Context, ue *context.AmfUe, accessType models.AccessType, procedureCode int64, msg *nas.Message) error {
+	// [logON 1130] AMF_worker_log T2 here, T8 when Dispatch returns (worker_log.go).
+	if accesslog.Enabled {
+		tr, end := startWorkerTrace(ue)
+		defer end()
+		// AMF_log UL line, only for a message the checks below pass on to the FSM;
+		// it also binds tr to ue so the consumers add their calls to it.
+		if msg.GmmMessage != nil && msg.GsmMessage == nil && ue.State[accessType] != nil {
+			logUplinkNAS(ctx, ue, msg, tr)
+		}
+	}
+
 	if msg.GmmMessage == nil {
 		return errors.New("gmm message is nil")
 	}

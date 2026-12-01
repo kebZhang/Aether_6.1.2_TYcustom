@@ -15,6 +15,11 @@
 // connection is closed by the peer's server after 60 s.
 //
 // Set sbiConnsPerPeer = 1 to get back the stock behaviour (one slot).
+//
+// [logON 1130] HTTP_log: init wraps this transport with accesslog.Wrap, which
+// logs every SBI request, and RoundTrip reports the slot it picked through
+// accesslog.SetSlot (the log's conn_slot). With accesslog.Enabled false, Wrap
+// returns this transport itself and SetSlot does nothing.
 
 package main
 
@@ -22,6 +27,8 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+
+	"github.com/omec-project/ausf/internal/accesslog"
 )
 
 const sbiConnsPerPeer = 8
@@ -46,9 +53,10 @@ func (t *multiConnTransport) RoundTrip(req *http.Request) (*http.Response, error
 		c, _ = t.cursors.LoadOrStore(req.URL.Host, new(atomic.Uint32))
 	}
 	i := c.(*atomic.Uint32).Add(1) % uint32(len(t.slots))
+	accesslog.SetSlot(req.Context(), int(i)) // [logON 1130]
 	return t.slots[i].RoundTrip(req)
 }
 
 func init() {
-	http.DefaultTransport = newMultiConnTransport(sbiConnsPerPeer)
+	http.DefaultTransport = accesslog.Wrap(newMultiConnTransport(sbiConnsPerPeer)) // [logON 1130] Wrap
 }

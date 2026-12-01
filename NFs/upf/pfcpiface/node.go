@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	reuse "github.com/libp2p/go-reuseport"
+	"github.com/omec-project/upf-epc/internal/pfcplog" // [logON 1130]
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/omec-project/upf-epc/pfcpiface/metrics"
 )
@@ -89,6 +90,7 @@ func (node *PFCPNode) handleNewPeers() {
 		buf := make([]byte, 1024)
 
 		n, rAddr, err := node.ReadFrom(buf)
+		recv := pfcplog.Now() // [logON 1130] req_recv of a new peer's first message (0 when off)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -105,7 +107,7 @@ func (node *PFCPNode) handleNewPeers() {
 			continue
 		}
 
-		node.NewPFCPConn(lAddrStr, rAddrStr, buf[:n])
+		node.newPFCPConn(lAddrStr, rAddrStr, buf[:n], recv) // [logON 1130] was NewPFCPConn
 	}
 }
 

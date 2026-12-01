@@ -13,9 +13,11 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"time"
 
 	"github.com/ishidawataru/sctp"
 	"github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/amf/metrics"
 	"github.com/omec-project/amf/msgtypes/ngapmsgtypes"
@@ -139,6 +141,15 @@ func Dispatch(conn net.Conn, msg []byte) {
 		return
 	}
 
+	// [logON 1130] AMF_log: the SCTP read time. Dispatch runs on the association's
+	// read goroutine right after SCTPRead returned; this one clock read is all
+	// that is added there. It travels on in NgapMsg.RecvTime / the ctx to
+	// nas.Dispatch.
+	var recvTime time.Time
+	if accesslog.Enabled {
+		recvTime = time.Now()
+	}
+
 	var ran *context.AmfRan
 	amfSelf := context.AMF_Self()
 
@@ -186,6 +197,7 @@ func Dispatch(conn net.Conn, msg []byte) {
 			Ran:       ran,
 			NgapMsg:   pdu,
 			SctplbMsg: nil,
+			RecvTime:  recvTime, // [logON 1130]
 		}
 		if ranUe.Ran.GnbId == ran.GnbId {
 			amfUe.TxLog.Infoln("gnbid match")
@@ -196,12 +208,14 @@ func Dispatch(conn net.Conn, msg []byte) {
 		}
 		amfUe.EventChannel.SubmitMessage(ngapMsg)
 	} else {
-		go DispatchNgapMsg(ctx, ran, pdu, nil)
+		go DispatchNgapMsg(accesslog.WithRecvTime(ctx, recvTime), ran, pdu, nil) // [logON 1130] WithRecvTime
 	}
 }
 
 func NgapMsgHandler(ue *context.AmfUe, msg context.NgapMsg) {
-	DispatchNgapMsg(ctxt.Background(), msg.Ran, msg.NgapMsg, msg.SctplbMsg)
+	// [logON 1130] carry the SCTP read time on to nas.Dispatch (WithRecvTime
+	// returns the ctx unchanged when logging is off).
+	DispatchNgapMsg(accesslog.WithRecvTime(ctxt.Background(), msg.RecvTime), msg.Ran, msg.NgapMsg, msg.SctplbMsg)
 }
 
 func DispatchNgapMsg(ctx ctxt.Context, ran *context.AmfRan, pdu *ngapType.NGAPPDU, sctplbMsg *sdcoreAmfServer.SctplbMessage) {

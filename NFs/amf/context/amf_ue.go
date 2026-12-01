@@ -27,6 +27,7 @@ import (
 	"github.com/bytedance/sonic"
 	"github.com/mohae/deepcopy"
 	"github.com/omec-project/amf/factory"
+	"github.com/omec-project/amf/internal/msgtrace" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/amf/metrics"
 	"github.com/omec-project/amf/protos/sdcoreAmfServer"
@@ -229,6 +230,10 @@ type AmfUe struct {
 	AmfInstanceName string        `json:"amfInstanceName,omitempty"`
 	AmfInstanceIp   string        `json:"amfInstanceIp,omitempty"`
 	EventChannel    *EventChannel `json:"-"`
+	// [logON 1130] AMF_worker_log: the trace of the uplink NAS message this UE's
+	// worker is handling now (bound in nas.Dispatch), nil otherwise. Never
+	// serialized: AmfUe is stored in MongoDB when enableDBStore is true.
+	WorkerTrace *msgtrace.Trace `json:"-" bson:"-"`
 	// logger
 	// NASLog      *logrus.Entry `json:"nasLog,omitempty" yaml:"nasLog" bson:"nasLog,omitempty"`
 	// GmmLog      *logrus.Entry `json:"gmmLog,omitempty" yaml:"gmmLog" bson:"gmmLog,omitempty"`
@@ -446,6 +451,9 @@ type NgapMsg struct {
 	SctplbMsg *sdcoreAmfServer.SctplbMessage
 	NgapMsg   *ngapType.NGAPPDU
 	Ran       *AmfRan
+	// [logON 1130] AMF_log: when the SCTP read returned (ngap.Dispatch); zero
+	// when logging is off.
+	RecvTime time.Time
 }
 
 type SbiResponseMsg struct {

@@ -14,9 +14,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
+	"github.com/omec-project/upf-epc/internal/pfcplog" // [logON 1130]
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/omec-project/upf-epc/pfcpiface/metrics"
 	"github.com/wmnsk/go-pfcp/message"
@@ -51,6 +53,11 @@ func errProcess(err error) *HandlePFCPMsgError {
 type Request struct {
 	msg   message.Message      // Request message
 	reply chan message.Message // Response message
+
+	// [logON 1130] PFCP_log tx line. reqWritten: sender goroutine only.
+	// rspRecv: stored by the reading goroutine before the reply is sent.
+	reqWritten int64
+	rspRecv    atomic.Int64
 }
 
 func newRequest(msg message.Message) *Request {
@@ -72,6 +79,14 @@ func (r *Request) GetResponse(done <-chan struct{}, respDuration time.Duration) 
 
 // HandlePFCPMsg handles different types of PFCP messages.
 func (pConn *PFCPConn) HandlePFCPMsg(buf []byte) {
+	pConn.handlePFCPMsgAt(buf, 0)
+}
+
+// handlePFCPMsgAt is HandlePFCPMsg plus recv [logON 1130]: when buf was read
+// (PFCP_log req_recv / rsp_recv; 0 = not known). It writes the rx line of each
+// request it answers (pfcp_log.go); the line is only a Record handed to the
+// pfcplog writer, as this goroutine handles every message of the peer.
+func (pConn *PFCPConn) handlePFCPMsgAt(buf []byte, recv int64) {
 	var (
 		reply message.Message
 		err   error
@@ -104,6 +119,12 @@ func (pConn *PFCPConn) HandlePFCPMsg(buf []byte) {
 	msgType := msg.MessageTypeName()
 	m := metrics.NewMessage(msgType, "Incoming")
 
+	if pfcplog.Enabled { // [logON 1130]
+		pConn.lastRecv = recv
+		pConn.curRx = pConn.startRxLog(msg, recv) // nil unless msg is a request answered below
+		defer func() { pConn.curRx = nil }()
+	}
+
 	switch msg.MessageType() {
 	// Connection related messages
 	case message.MsgTypeHeartbeatRequest:
@@ -130,6 +151,9 @@ func (pConn *PFCPConn) HandlePFCPMsg(buf []byte) {
 		reply, err = pConn.handleSessionDeletionRequest(msg)
 	case message.MsgTypeSessionReportResponse:
 		err = pConn.handleSessionReportResponse(msg)
+		if pfcplog.Enabled { // [logON 1130] completes the tx line of the Session Report Request
+			pConn.finishReportTxLog(msg, recv, err)
+		}
 
 	// Incoming response messages
 	// TODO: Session Report Request
@@ -153,12 +177,28 @@ func (pConn *PFCPConn) HandlePFCPMsg(buf []byte) {
 
 	pConn.SaveMessages(m)
 
+	if rec := pConn.curRx; rec != nil { // [logON 1130] rx line: response stamps, then log
+		if reply != nil {
+			rec.RspStart = pfcplog.Now()
+			rec.RspType = reply.MessageType()
+			rec.RspWritten = pConn.sendPFCPMsg(reply)
+		}
+		pConn.finishRxLog(rec, reply, err)
+		return
+	}
+
 	if reply != nil {
 		pConn.SendPFCPMsg(reply)
 	}
 }
 
 func (pConn *PFCPConn) SendPFCPMsg(msg message.Message) {
+	pConn.sendPFCPMsg(msg)
+}
+
+// sendPFCPMsg is SendPFCPMsg that also returns [logON 1130] when the write
+// returned (PFCP_log; 0 when it failed or logging is off).
+func (pConn *PFCPConn) sendPFCPMsg(msg message.Message) (written int64) {
 	addr := pConn.RemoteAddr().String()
 	nodeID := pConn.nodeID.remote
 	msgType := msg.MessageTypeName()
@@ -181,15 +221,30 @@ func (pConn *PFCPConn) SendPFCPMsg(msg message.Message) {
 
 		return
 	}
+	written = pfcplog.Now() // [logON 1130]
 
 	m.Finish(nodeID, "Success")
 	logger.PfcpLog.Debugf("sent %v to %s", msgType, addr)
+
+	return written
 }
 
-func (pConn *PFCPConn) sendPFCPRequestMessage(r *Request) (message.Message, bool) {
+func (pConn *PFCPConn) sendPFCPRequestMessage(r *Request) (reply message.Message, timedOut bool) {
 	pConn.pendingReqs.Store(r.msg.Sequence(), r)
 
-	pConn.SendPFCPMsg(r.msg)
+	// [logON 1130] PFCP_log tx line (heartbeat, association setup), written on return.
+	sendStart := pfcplog.Now()
+	attempts := uint8(1)
+	if pfcplog.Enabled {
+		defer func() {
+			pConn.logRequestTx(r, sendStart, attempts, reply, timedOut)
+		}()
+	}
+
+	reqWritten := pConn.sendPFCPMsg(r.msg)
+	if pfcplog.Enabled {
+		r.reqWritten = reqWritten
+	}
 	retriesLeft := pConn.upf.maxReqRetries
 
 	for {
@@ -198,6 +253,7 @@ func (pConn *PFCPConn) sendPFCPRequestMessage(r *Request) (message.Message, bool
 
 			if retriesLeft > 0 {
 				pConn.SendPFCPMsg(r.msg)
+				attempts++
 				retriesLeft--
 			} else {
 				return nil, true

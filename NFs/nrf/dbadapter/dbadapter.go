@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omec-project/nrf/internal/dbtrace" // [logON 1130]
 	"github.com/omec-project/nrf/logger"
 	"github.com/omec-project/util/mongoapi"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -231,7 +232,10 @@ func ConnectToDBClient(dbName string, url string, enableStream bool, nfProfileEx
 	// Wrapped (rather than DBClient = rawClient directly) so MongoDBClient's own
 	// methods, such as RestfulAPIReplaceIfUnchanged, are available on DBClient.
 	wrapped := &MongoDBClient{MongoClient: *rawClient, dbName: dbName}
-	DBClient = wrapped
+	// [logON 1130] DB_log: wrap the global every NRF query goes through. Not the
+	// return value -- service/init.go discards it. Index setup below keeps
+	// using the unwrapped client.
+	DBClient = dbtrace.Wrap(wrapped)
 
 	if enableStream {
 		logger.AppLog.Infoln("MongoDB Change stream Enabled")

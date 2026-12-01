@@ -193,16 +193,18 @@ func (pConn *PFCPConn) handleSessionEstablishmentRequest(msg message.Message) (m
 		qers: addQERs,
 	}
 
+	fp := pConn.fpBegin() // [logON 1130] PFCP_log fp_start/fp_done
 	cause := upf.SendMsgToUPF(upfMsgTypeAdd, session.PacketForwardingRules, updated)
+	pConn.fpEnd(fp)
 	if cause == ie.CauseRequestRejected {
 		// The batch reported a failure, which means it completed and some of its rules
 		// may be programmed. Take them out before forgetting the session: nothing else
 		// will, because the session is never stored on this path and the SMF has no
 		// F-SEID to release. Best effort -- a datapath that just refused a write may
 		// refuse this one too, and there is nothing further to report it to.
-		if delCause := upf.SendMsgToUPF(
+		if delCause := pConn.fpEndCause(pConn.fpBegin(), upf.SendMsgToUPF( // [logON 1130] fp
 			upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{},
-		); delCause == ie.CauseRequestRejected {
+		)); delCause == ie.CauseRequestRejected {
 			// A rule that could not be translated (`CreatePortRangeCartesianProduct`)
 			// or marshalled was never programmed either, so there is nothing to strand,
 			// and that is exactly what happens when the add was refused for the same
@@ -513,19 +515,21 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		// translated or marshalled, which was never programmed either -- the reasoning
 		// the establishment rollback records. A module that learns to refuse a delete of
 		// a rule it holds changes that, and this line with it.
-		if upf.SendMsgToUPF(upfMsgTypeDel, remove, PacketForwardingRules{}) == ie.CauseRequestRejected {
+		if pConn.fpEndCause(pConn.fpBegin(), upf.SendMsgToUPF(upfMsgTypeDel, remove, PacketForwardingRules{})) == ie.CauseRequestRejected { // [logON 1130] fp
 			logger.PfcpLog.Warnln("could not translate a rule a refused modification created "+
 				"in order to remove it; it was not programmed either, F-SEID:", localSEID)
 		}
 
-		if upf.SendMsgToUPF(upfMsgTypeMod, before, before) == ie.CauseRequestRejected {
+		if pConn.fpEndCause(pConn.fpBegin(), upf.SendMsgToUPF(upfMsgTypeMod, before, before)) == ie.CauseRequestRejected { // [logON 1130] fp
 			logger.PfcpLog.Warnln("datapath refused to restore the rules of a refused "+
 				"modification; it may be missing rules this session describes, or holding "+
 				"the refused modification's version of them, F-SEID:", localSEID)
 		}
 	}
 
+	fp := pConn.fpBegin() // [logON 1130] PFCP_log fp_start/fp_done
 	cause := upf.SendMsgToUPF(upfMsgTypeMod, session.PacketForwardingRules, updated)
+	pConn.fpEnd(fp)
 	if cause == ie.CauseRequestRejected {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -589,7 +593,9 @@ func (pConn *PFCPConn) handleSessionModificationRequest(msg message.Message) (me
 		qers: delQERs,
 	}
 
+	fp = pConn.fpBegin() // [logON 1130] PFCP_log fp_start/fp_done
 	cause = upf.SendMsgToUPF(upfMsgTypeDel, deleted, PacketForwardingRules{})
+	pConn.fpEnd(fp)
 	if cause == ie.CauseRequestRejected {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -665,8 +671,10 @@ func (pConn *PFCPConn) handleSessionDeletionRequest(msg message.Message) (messag
 	// kept whatever the answer, and refusing would send it into a rollback whose restore
 	// the late removal could then undo. That is why this is decided here and not in
 	// SendMsgToUPF.
+	fp := pConn.fpBegin() // [logON 1130] PFCP_log fp_start/fp_done
 	cause, finished := upf.SendMsgToUPFWithCompletion(
 		upfMsgTypeDel, session.PacketForwardingRules, PacketForwardingRules{})
+	pConn.fpEnd(fp)
 	if cause == ie.CauseRequestRejected || !finished {
 		return sendError(ErrWriteToDatapath)
 	}
@@ -746,7 +754,7 @@ func (pConn *PFCPConn) handleDigestReport(fseid uint64) bool {
 
 	logger.PfcpLog.With("F-SEID", fseid, "PDR ID", pdrID).Infoln("sending Downlink Data Report")
 
-	pConn.SendPFCPMsg(srreq)
+	pConn.sendReportRequest(srreq) // [logON 1130] was pConn.SendPFCPMsg(srreq): also keeps PFCP_log tx stamps
 
 	return true
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/omec-project/upf-epc/internal/pfcplog" // [logON 1130]
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
@@ -92,6 +93,9 @@ func (pConn *PFCPConn) handleIncomingResponse(msg message.Message) {
 	req, ok := pConn.pendingReqs.Load(msg.Sequence())
 
 	if ok {
+		if pfcplog.Enabled { // [logON 1130] rsp_recv of the tx line, before the reply publishes it
+			req.(*Request).rspRecv.Store(pConn.lastRecv)
+		}
 		req.(*Request).reply <- msg
 		pConn.pendingReqs.Delete(msg.Sequence())
 	}

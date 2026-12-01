@@ -21,7 +21,7 @@ func SendPfcpSessionModifyReq(smContext *smf_context.SMContext, pfcpParam *pfcpP
 		smContext.SubCtxLog.Errorf("pfcp session modification failure: %+v", err)
 	}
 
-	PFCPResponseStatus := <-smContext.SBIPFCPCommunicationChan
+	PFCPResponseStatus := smContext.WaitPFCPResult() // [logON 1130] was <-smContext.SBIPFCPCommunicationChan
 
 	switch PFCPResponseStatus {
 	case smf_context.SessionUpdateSuccess:
@@ -44,7 +44,7 @@ func SendPfcpSessionReleaseReq(smContext *smf_context.SMContext) error {
 	// release UPF data tunnel
 	releaseTunnel(smContext)
 
-	PFCPResponseStatus := <-smContext.SBIPFCPCommunicationChan
+	PFCPResponseStatus := smContext.WaitPFCPResult() // [logON 1130] was <-smContext.SBIPFCPCommunicationChan
 	switch PFCPResponseStatus {
 	case smf_context.SessionReleaseSuccess:
 		smContext.SubCtxLog.Debugln("PDUSessionSMContextUpdate, PFCP Session Release Success")

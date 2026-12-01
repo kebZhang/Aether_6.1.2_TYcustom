@@ -13,6 +13,7 @@ import (
 	"time"
 
 	reuse "github.com/libp2p/go-reuseport"
+	"github.com/omec-project/upf-epc/internal/pfcplog" // [logON 1130]
 	"github.com/omec-project/upf-epc/logger"
 	"github.com/omec-project/upf-epc/pfcpiface/metrics"
 	"github.com/wmnsk/go-pfcp/ie"
@@ -69,6 +70,12 @@ type PFCPConn struct {
 
 	shutdownOnce sync.Once
 	isShutdown   atomic.Bool
+
+	// [logON 1130] PFCP_log (internal/pfcplog). curRx and lastRecv are only
+	// touched by the goroutine handling this peer's incoming messages.
+	curRx     *pfcplog.Record // rx line of the request being handled; fp_* go here
+	lastRecv  int64           // when the message being handled was read
+	pendingTx sync.Map        // seq -> pfcplog.Record: Session Report Requests awaiting a response
 }
 
 func (pConn *PFCPConn) startHeartBeatMonitor() {
@@ -125,6 +132,12 @@ func (pConn *PFCPConn) startHeartBeatMonitor() {
 // NewPFCPConn creates a connected UDP socket to the rAddr PFCP peer specified.
 // buf is the first message received from the peer, nil if we are initiating.
 func (node *PFCPNode) NewPFCPConn(lAddr, rAddr string, buf []byte) *PFCPConn {
+	return node.newPFCPConn(lAddr, rAddr, buf, 0)
+}
+
+// newPFCPConn is NewPFCPConn plus recv [logON 1130]: when buf was read
+// (PFCP_log req_recv of that first message; 0 = not known).
+func (node *PFCPNode) newPFCPConn(lAddr, rAddr string, buf []byte, recv int64) *PFCPConn {
 	conn, err := reuse.Dial("udp", lAddr, rAddr)
 	if err != nil {
 		logger.PfcpLog.Errorln("dial socket failed", err)
@@ -158,7 +171,7 @@ func (node *PFCPNode) NewPFCPConn(lAddr, rAddr string, buf []byte) *PFCPConn {
 
 	if buf != nil {
 		// TODO: Check if the first msg is Association Setup Request
-		p.HandlePFCPMsg(buf)
+		p.handlePFCPMsgAt(buf, recv) // [logON 1130] was p.HandlePFCPMsg(buf)
 	}
 
 	// Register this connection with the WaitGroup
@@ -227,6 +240,7 @@ func (pConn *PFCPConn) Serve() {
 			}
 
 			n, err := pConn.Read(recvBuf)
+			recv := pfcplog.Now() // [logON 1130] req_recv; only a clock read on this goroutine (0 when off)
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					logger.PfcpLog.Infof("read timeout for connection %v<->%v, is the SMF still alive?",
@@ -248,7 +262,7 @@ func (pConn *PFCPConn) Serve() {
 			}
 
 			buf := append([]byte{}, recvBuf[:n]...)
-			pConn.HandlePFCPMsg(buf)
+			pConn.handlePFCPMsgAt(buf, recv) // [logON 1130] was pConn.HandlePFCPMsg(buf)
 		}
 	}(connTimeout)
 

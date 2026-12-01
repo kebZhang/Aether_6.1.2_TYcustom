@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/omec-project/udr/internal/dbtrace" // [logON 1130]
 	"github.com/omec-project/udr/logger"
 	"github.com/omec-project/util/mongoapi"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -42,7 +43,7 @@ var (
 func setCommonDBClient(url string, dbname string) error {
 	mClient, errConnect := mongoapi.NewMongoClient(url, dbname)
 	if mClient != nil && mClient.Client != nil {
-		CommonDBClient = newCachedDBClient(mClient)
+		CommonDBClient = newCachedDBClient(dbtrace.Wrap(mClient)) // [logON 1130] DB_log, inside the cache
 	}
 	return errConnect
 }
@@ -51,7 +52,7 @@ func setCommonDBClient(url string, dbname string) error {
 func setAuthDBClient(authurl string, authkeysdbname string) error {
 	mClient, errConnect := mongoapi.NewMongoClient(authurl, authkeysdbname)
 	if mClient != nil && mClient.Client != nil {
-		AuthDBClient = newCachedDBClient(mClient)
+		AuthDBClient = newCachedDBClient(dbtrace.Wrap(mClient)) // [logON 1130] DB_log, inside the cache
 	}
 	return errConnect
 }

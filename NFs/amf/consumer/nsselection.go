@@ -11,6 +11,7 @@ import (
 	"time"
 
 	amf_context "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/Nnssf_NSSelection"
@@ -21,6 +22,9 @@ import (
 func NSSelectionGetForRegistration(ctx context.Context, ue *amf_context.AmfUe, requestedNssai []models.MappingOfSnssai) (
 	*models.ProblemDetails, error,
 ) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("NSSF_ns-selection-registration")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP GET nssf/network-slice-information")
 	defer span.End()
 

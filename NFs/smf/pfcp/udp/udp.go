@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/omec-project/smf/context"
+	"github.com/omec-project/smf/internal/pfcplog"
 	"github.com/omec-project/smf/logger"
 	"github.com/omec-project/smf/metrics"
 	"github.com/wmnsk/go-pfcp/message"
@@ -109,7 +110,7 @@ func Run(Dispatch func(*Message)) {
 		// the same packets. A closed conn also ends the loop instead of spinning forever on it.
 		defer close(server.Done)
 		for {
-			remoteAddr, pfcpMessage, eventData, err := readPfcpMessage(server)
+			remoteAddr, pfcpMessage, eventData, recv, err := readPfcpMessage(server)
 			if err != nil {
 				if errors.Is(err, net.ErrClosed) {
 					logger.PfcpLog.Infof("PFCP connection closed, stopping read loop")
@@ -123,7 +124,11 @@ func Run(Dispatch func(*Message)) {
 				continue
 			}
 			msg := NewMessage(remoteAddr, pfcpMessage, eventData)
-			go Dispatch(&msg)
+			if pfcplog.Enabled && IsRequest(pfcpMessage) { // [logON 1130] rx line
+				go dispatchLogged(Dispatch, &msg, server, recv)
+			} else {
+				go Dispatch(&msg)
+			}
 		}
 	}()
 
@@ -147,6 +152,7 @@ func WaitForServer() error {
 }
 
 func SendPfcp(msg message.Message, addr *net.UDPAddr, eventData interface{}) error {
+	sendStart := pfcplog.Now() // [logON 1130] send_start (request) / rsp_start (response); 0 when off
 	server := GetServer()
 	if server == nil {
 		return fmt.Errorf("PFCP server is not initialized")
@@ -162,6 +168,9 @@ func SendPfcp(msg message.Message, addr *net.UDPAddr, eventData interface{}) err
 	}
 
 	tx := NewTransaction(msg, buf, server.Conn, addr, eventData)
+	if pfcplog.Enabled { // [logON 1130]
+		armTxLog(tx, msg, sendStart)
+	}
 	err = PutTransaction(tx)
 	if err != nil {
 		logger.PfcpLog.Errorf("Failed to send PFCP message: %v", err)
@@ -173,24 +182,29 @@ func SendPfcp(msg message.Message, addr *net.UDPAddr, eventData interface{}) err
 	return nil
 }
 
-func readPfcpMessage(server *PfcpServer) (*net.UDPAddr, message.Message, interface{}, error) {
+// readPfcpMessage [logON 1130] also returns recv, when ReadFromUDP returned
+// (UnixNano, 0 when logging is off): req_recv of a request's rx line. For a
+// response it is stored into the transaction (rsp_recv) before
+// ReceiveValidResponse is sent, so the tx goroutine sees it.
+func readPfcpMessage(server *PfcpServer) (*net.UDPAddr, message.Message, interface{}, int64, error) {
 	if server == nil {
-		return nil, nil, nil, fmt.Errorf("PFCP server is not initialized")
+		return nil, nil, nil, 0, fmt.Errorf("PFCP server is not initialized")
 	}
 	if server.Conn == nil {
-		return nil, nil, nil, fmt.Errorf("PFCP server is not listening")
+		return nil, nil, nil, 0, fmt.Errorf("PFCP server is not listening")
 	}
 
 	buf := make([]byte, PFCP_MAX_UDP_LEN)
 	n, addr, err := server.Conn.ReadFromUDP(buf)
+	recv := pfcplog.Now() // [logON 1130] one clock read on the read goroutine
 	if err != nil {
-		return addr, nil, nil, err
+		return addr, nil, nil, recv, err
 	}
 
 	msg, err := message.Parse(buf[:n])
 	if err != nil {
 		logger.PfcpLog.Errorf("error parsing PFCP message: %v", err)
-		return addr, nil, nil, err
+		return addr, nil, nil, recv, err
 	}
 
 	var eventData interface{}
@@ -198,26 +212,29 @@ func readPfcpMessage(server *PfcpServer) (*net.UDPAddr, message.Message, interfa
 		// Todo: Implement SendingResponse type of reliable delivery
 		tx, err := findTransaction(server, msg, addr)
 		if err != nil {
-			return addr, msg, nil, err
+			return addr, msg, nil, recv, err
 		} else if tx != nil {
 			// err == nil && tx != nil => Resend Request
 			err = fmt.Errorf("receive resend PFCP request")
 			tx.EventChannel <- ReceiveResendRequest
-			return addr, msg, nil, err
+			return addr, msg, nil, recv, err
 		} else {
 			// err == nil && tx == nil => New Request
-			return addr, msg, nil, nil
+			return addr, msg, nil, recv, nil
 		}
 	} else if IsResponse(msg) {
 		tx, err := findTransaction(server, msg, server.Addr)
 		if err != nil {
-			return addr, msg, nil, err
+			return addr, msg, nil, recv, err
 		}
 		eventData = tx.EventData
+		if pfcplog.Enabled { // [logON 1130] rsp_recv, before the channel send publishes it
+			tx.rspRecv.Store(recv)
+		}
 		tx.EventChannel <- ReceiveValidResponse
 	}
 
-	return addr, msg, eventData, nil
+	return addr, msg, eventData, recv, nil
 }
 
 func findTransaction(server *PfcpServer, msg message.Message, addr *net.UDPAddr) (*Transaction, error) {
@@ -275,6 +292,9 @@ func PutTransaction(tx *Transaction) error {
 
 func startTxLifeCycle(tx *Transaction) {
 	sendErr := tx.Start()
+	if pfcplog.Enabled && tx.TxType == SendingRequest { // [logON 1130] tx line
+		logTx(tx, sendErr)
+	}
 
 	err := removeTransaction(tx)
 	if err != nil {

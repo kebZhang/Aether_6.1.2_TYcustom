@@ -7,8 +7,10 @@ package message
 
 import (
 	"os"
+	"time"
 
 	"github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/amf/producer/callback"
 	"github.com/omec-project/amf/protos/sdcoreAmfServer"
@@ -17,7 +19,11 @@ import (
 	"github.com/omec-project/openapi/v2/models"
 )
 
-func SendToRan(ran *context.AmfRan, packet []byte) {
+// SendToRan [logON 1130] now reports whether the packet was handed over (written
+// to the SCTP association, or to the sctplb channel), for the DL line in
+// SendToRanUe. Every early return, and a recovered panic, leaves ok false.
+// Existing callers call it as a statement and are unaffected.
+func SendToRan(ran *context.AmfRan, packet []byte) (ok bool) {
 	defer func() {
 		if err := recover(); err != nil {
 			// Do not attribute this to the gNB. A lost association is reported by the
@@ -80,6 +86,7 @@ func SendToRan(ran *context.AmfRan, packet []byte) {
 			ranLog.Debugf("Write %d bytes", n)
 		}
 	}
+	return true
 }
 
 func SendToRanUe(ue *context.RanUe, packet []byte) {
@@ -99,7 +106,18 @@ func SendToRanUe(ue *context.RanUe, packet []byte) {
 		ue.Log.Warnln("AmfUe is nil")
 	}
 
-	SendToRan(ran, packet)
+	ok := SendToRan(ran, packet)
+
+	// [logON 1130] AMF_log DL line, after the write returned. The gmm Send*
+	// function marked the downlink NAS type on the UE's worker trace just before
+	// sending; take it (so it is logged once) and stamp now.
+	if accesslog.Enabled && ok {
+		if amfUe := ue.GetAmfUe(); amfUe != nil {
+			if nasType, ueID, has := amfUe.WorkerTrace.TakeDLNas(); has {
+				accesslog.LogNGAP("DL", nasType, ueID, time.Now())
+			}
+		}
+	}
 }
 
 func NasSendToRan(ue *context.AmfUe, accessType models.AccessType, packet []byte) {

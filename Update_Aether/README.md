@@ -40,6 +40,12 @@ cd /local/Aether_6.1.2_TYcustom/Update_Aether
 UPF（`NFs/upf/`）每次都会一起编译，tar 里除了 8 个 NF，还有 `upf-bess:<tag>` 和 `upf-pfcp:<tag>`。
 第一次编译 BESS 要从源码编译 DPDK，很慢；之后只要 `bess/` 没改，就会直接用 docker 缓存。只改了 `pfcpiface/` 时，只会重新编译 pfcp。
 
+**日志开关**（`Modify_PLAN/Log_PLAN_1125.md`）：8 个 NF 和 UPF 各有一个 `NFs/<nf>/internal/accesslog/switch.go`，
+里面一行 `const Enabled = true`（写 `/tmp` 下的 HTTP_log、DB_log、AMF_log、AMF_worker_log、PFCP_log）或 `false`（一行都不写）。
+- 要切换就改这 9 个文件，在 C 上提交，再按第 2～4 步重新编译、部署。
+- build 开头会打印 `logs: Enabled = ...`；9 个文件不一致或格式不对时直接报错退出，不编译。
+- 脚本不会改 tag。开日志和关日志的镜像请用不同的 tag，自己在名字里写清楚，例如 `NF8HTTP_1201logON`。
+
 ## 3. C：从 A 下载 tar，再上传到 B
 
 ```bash

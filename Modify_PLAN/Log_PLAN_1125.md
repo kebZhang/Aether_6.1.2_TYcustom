@@ -1,6 +1,6 @@
 # Aether 6.1.2 TYcustom：加 HTTP / DB / AMF / PFCP 日志的计划（2026-11-25，11-30 修订）
 
-状态：只是计划，代码还没改。
+状态：2026-11-30 已按本计划改完代码（§10 的 P0–P4，以及 P5 的收集脚本 `cloudlab/K8s/Deploy_Aether/collect_HTTPDBAMFPFCPlog_Aether.sh`；P5 的 ACCESSLOG 文档没写）。本地用 go1.27.1 交叉编译通过（开关 true / false 两种都编过），还没有提交，也还没在集群上验证。
 
 **11-30 修订了什么**
 - 加了一个日志开关：每个 NF 一个编译期常量，只分"有日志 / 没日志"，不分日志类型（§2 R1）。build 脚本检查各 NF 的开关是否一致并打印出来，不改 tag（§7.1）。
@@ -110,14 +110,14 @@ DB_log：2026-11-25 确定只给访问 Mongo 的 NF 加，也就是 UDR 和 NRF�
 - HTTP/2 客户端的发请求锁 `reqHeaderMu` 和连接写锁 `cc.wmu`：`WroteHeaders` 回调执行时同时持有这两把锁（`encodeAndWriteHeaders` 在 `transport.go:1376` 拿 `wmu`，`:1300` 才释放 `reqHeaderMu`），回调里同样只存一个 `time.Now()`；
 - AMF 每个 SCTP 关联的读 goroutine：只取 `time.Now()`；
 - SMF 的 PFCP 读 goroutine；
-- UPF 每个 SMF 对端的读 goroutine：读包、处理、回包都在这一个 goroutine 里，所以只把定长、不含指针的 `Record` 交给 writer，由 writer 拼 JSON，做法和 free5gc 的 pfcplog 一样。
+- UPF 每个 SMF 对端的读 goroutine：读包、处理、回包都在这一个 goroutine 里，所以只把定长的 `Record` 交给 writer，由 writer 拼 JSON，做法和 free5gc 的 pfcplog 一样（`Record` 里的地址和 ue_id 是 `net.Addr`、`string`，含指针，同 free5gc；复制它们不分配内存）。
 
 **R5 GC**
 
 channel 的元素里含指针时，每次 GC 都要扫描整个 channel 缓冲区。
 - free5gc 的主队列是 `1<<21` 个 record，每个 16 B，共 32 MiB。
 - Aether 建议主队列用 `1<<18`。按 RQ2000、UDR 每个 UE 约 20 行估算，约 4 万行/s，`1<<18` 够存 6 s 积压。跑完要检查 `Dropped() == 0`。
-- pfcplog 队列用 `1<<13`，元素是值，不含指针。
+- pfcplog 队列用 `1<<13`，元素是 `Record` 值（含 `net.Addr`、`string` 字段，同 free5gc）。队列小，GC 扫描量也小。
 
 **R6 行缓冲复用**
 
@@ -136,7 +136,7 @@ channel 的元素里含指针时，每次 GC 都要扫描整个 channel 缓冲�
 - 2 个端点的 body 嗅探：`json.Unmarshal` 到一个 map。
 - DB（11-30 补列）：每次 Mongo 操作返回后，在 UDR/NRF 的 handler goroutine 上拼一行，约 1 µs。handler 里访问几次 Mongo，就多几次。
 - AMF（11-30 补列）：UL 行、DL 行和 worker 行都在 UE 的 worker goroutine 上拼。另外每条 NGAP 消息多一次 `context.WithValue` 分配。
-- SMF（11-30 补列）：`pfcp_result_consumed` 事件行在 SM 上下文 goroutine 上拼，约 1 µs。这个 goroutine 拿到 PFCP 结果后马上要继续 PDU 流程，所以这一项在关键路径上。
+- SMF（11-30 补列）：`pfcp_result_consumed` 事件在 SM 上下文 goroutine 上产生。这个 goroutine 拿到 PFCP 结果后马上要继续 PDU 流程，所以这一项在关键路径上。实现时只在这里取两次时间、放一个 `Record` 进 pfcplog 的队列，JSON 由 writer 拼。
 
 **R9 对照组**
 
@@ -508,11 +508,13 @@ free5gc 是逐个调用点把 `mongoapi.X` 换成 `dbtrace.X`。Aether 的 UDR �
 
 在 Aether 里，真正等 PFCP 结果的是 SM 上下文的 goroutine，它阻塞在 `<-SBIPFCPCommunicationChan` 上。响应要先经过 `go Dispatch` → PFCP handler 处理，handler 才把结果送进这个 channel。所以从 `done` 到 SM 上下文继续往下走，还有一段时间不在 tx 行里。这一行就用来补上这段。
 
-- 位置：所有等这个 channel 的地方，在接收前后各取一次时间：
+- 位置：所有阻塞等这个 channel 的地方。实现上新加了 `SMContext.WaitPFCPResult()`（`context/pfcp_result_log.go`），它在接收前后各取一次时间；下面 5 处把 `<-smContext.SBIPFCPCommunicationChan` 换成了它：
   - `fsm/handler.go:107`（会话建立）
-  - `producer/pdu_session.go:617、683、980`
+  - `producer/pdu_session.go:683、980`
   - `producer/sm_pfcp_handling.go:24、47`
-  - `producer/restoration.go:443`
+- 原计划列的另外两处没改（11-30 核对）：
+  - `producer/pdu_session.go:617` 在 `/* */` 注释掉的代码里；
+  - `producer/restoration.go:443` 是非阻塞地清掉残留值（`select` + `default`），不是在等结果。
 - 字段：
 
 | 字段 | 内容 |
@@ -576,15 +578,17 @@ free5gc 是逐个调用点把 `mongoapi.X` 换成 `dbtrace.X`。Aether 的 UDR �
 
 新对端发来的第一个包，是在 node.go 里新对端的 goroutine 中经 `NewPFCPConn`（`conn.go:161`）处理的，这条路径也按同样方式打点。
 
-**tx 行**：UPF 发给 SMF 的请求，包括 Session Report Request（`messages_session.go:702` 经 `sendPFCPRequestMessage`，`messages.go:189`）、Heartbeat、Association Setup。
+**tx 行**：UPF 发给 SMF 的请求，分两条路径（11-30 按代码改正：原计划写 Session Report 也经 `sendPFCPRequestMessage`，实际不是）：
 
-| 字段 | 取点 |
-|---|---|
-| `send_start` | `sendPFCPRequestMessage` 入口 |
-| `req_written` | 第一次写返回 |
-| `rsp_recv` | 读 goroutine 收到响应，进入 `handleIncomingResponse`（`messages_conn.go:91`） |
-| `done` | `GetResponse` 返回 |
-| `attempts` | 写了几次 |
+| 字段 | Heartbeat、Association Setup（经 `sendPFCPRequestMessage`，`messages.go:189`，发送方等响应） | Session Report Request（`handleDigestReport` 只发不等；响应在读 goroutine 的 `handleSessionReportResponse` 里处理） |
+|---|---|---|
+| `send_start` | `sendPFCPRequestMessage` 入口 | 发送前 |
+| `req_written` | 第一次写返回 | 写返回 |
+| `rsp_recv` | 读 goroutine 收到响应，进入 `handleIncomingResponse`（`messages_conn.go:91`） | 读 goroutine 收到响应的时刻 |
+| `done` | `GetResponse` 返回 | `handleSessionReportResponse` 返回 |
+| `attempts` | 写了几次 | 1 |
+
+Session Report Request 的时间戳在发送时按 seq 暂存（`pConn.pendingTx`），收到响应时补全并写行；一直没收到响应的不写行。
 
 seq 来自 UPF 自己的计数器 `getSeqNum`（`conn.go:322`）。Aether UPF 不对重传的请求去重，所以没有 free5gc 那种 `rx_dup` 行。
 
@@ -593,7 +597,7 @@ seq 来自 UPF 自己的计数器 `getSeqNum`（`conn.go:322`）。Aether UPF �
 - UPF：每个 SMF 对端只有一个读 goroutine，所有会话在上面串行处理。
 - SMF：PFCP 读 goroutine 也只有一个。
 
-这两个 goroutine 上只做两件事：取时间戳（UnixNano），以及非阻塞地发送一个定长、不含指针的 `Record` 值。拼 JSON 全部在 writer goroutine 里做，做法同 free5gc 的 pfcplog。队列容量 `1<<13`，满了就丢弃并计数。
+这两个 goroutine 上只做两件事：取时间戳（UnixNano），以及非阻塞地发送一个定长的 `Record` 值（复制时不分配内存）。拼 JSON 全部在 writer goroutine 里做，做法同 free5gc 的 pfcplog。队列容量 `1<<13`，满了就丢弃并计数。
 
 `ue_id` 字符串只在 SMF 的 tx goroutine 结束时、以及事件行所在的 SM 上下文 goroutine 上填，不在读 goroutine 上填。
 

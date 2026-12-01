@@ -11,6 +11,7 @@ import (
 	"time"
 
 	amf_context "github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	"github.com/omec-project/openapi/v2"
 	"github.com/omec-project/openapi/v2/Nudm_SDM"
@@ -61,6 +62,9 @@ func PutUpuAck(ctx context.Context, ue *amf_context.AmfUe, upuMacIue string) err
 }
 
 func SDMGetAmData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_sdm-am-data")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP GET udm/{supi}/am-data")
 	defer span.End()
 
@@ -119,6 +123,9 @@ func SDMGetAmData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *m
 }
 
 func SDMGetSmfSelectData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_sdm-smf-select")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP GET udm/{supi}/smf-select-data")
 	defer span.End()
 
@@ -171,6 +178,9 @@ func SDMGetSmfSelectData(ctx context.Context, ue *amf_context.AmfUe) (problemDet
 }
 
 func SDMGetUeContextInSmfData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_sdm-ue-context-in-smf")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP GET udm/{supi}/ue-context-in-smf-data")
 	defer span.End()
 
@@ -221,6 +231,9 @@ func SDMGetUeContextInSmfData(ctx context.Context, ue *amf_context.AmfUe) (probl
 }
 
 func SDMSubscribe(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_sdm-subscribe")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP POST udm/{supi}/sdm-subscriptions")
 	defer span.End()
 
@@ -277,6 +290,9 @@ func SDMSubscribe(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *m
 }
 
 func SDMGetSliceSelectionSubscriptionData(ctx context.Context, ue *amf_context.AmfUe) (problemDetails *models.ProblemDetails, err error) {
+	if accesslog.Enabled && ue != nil { // [logON 1130] AMF_worker_log T3/T6
+		defer ue.WorkerTrace.Track("UDM_sdm-nssai")()
+	}
 	ctx, span := tracer.Start(ctx, "HTTP GET udm/{supi}/nssai")
 	defer span.End()
 

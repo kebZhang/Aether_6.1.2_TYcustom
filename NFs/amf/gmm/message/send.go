@@ -8,6 +8,7 @@ package message
 
 import (
 	"github.com/omec-project/amf/context"
+	"github.com/omec-project/amf/internal/accesslog" // [logON 1130]
 	"github.com/omec-project/amf/logger"
 	ngap_message "github.com/omec-project/amf/ngap/message"
 	"github.com/omec-project/amf/producer/callback"
@@ -113,6 +114,9 @@ func SendAuthenticationRequest(ue *context.RanUe) {
 	if err != nil {
 		amfUe.GmmLog.Errorln(err.Error())
 		return
+	}
+	if accesslog.Enabled { // [logON 1130] AMF_log DL line, written in ngap SendToRanUe
+		amfUe.WorkerTrace.SetDLNas("AuthenticationRequest", dlUeID(amfUe))
 	}
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 
@@ -284,6 +288,9 @@ func SendSecurityModeCommand(ue *context.RanUe, anType models.AccessType, eapSuc
 		amfUe.GmmLog.Errorln(err.Error())
 		return
 	}
+	if accesslog.Enabled { // [logON 1130] AMF_log DL line, written in ngap SendToRanUe
+		amfUe.WorkerTrace.SetDLNas("SecurityModeCommand", dlUeID(amfUe))
+	}
 	ngap_message.SendDownlinkNasTransport(ue, nasMsg, nil)
 
 	if context.AMF_Self().T3560Cfg.Enable {
@@ -436,6 +443,9 @@ func SendRegistrationAccept(
 		return
 	}
 
+	if accesslog.Enabled { // [logON 1130] AMF_log DL line, written in ngap SendToRanUe
+		ue.WorkerTrace.SetDLNas("RegistrationAccept", dlUeID(ue))
+	}
 	if ranUe.UeContextRequest {
 		ngap_message.SendInitialContextSetupRequest(ue, anType, nasMsg, pduSessionResourceSetupList, nil, nil, nil)
 	} else {

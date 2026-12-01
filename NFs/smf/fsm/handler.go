@@ -104,7 +104,7 @@ func HandleStatePfcpCreatePendingEventPfcpSessCreate(event SmEvent, eventData *S
 
 	producer.SendPFCPRules(smCtxt)
 	smCtxt.SubFsmLog.Debug("waiting for pfcp session establish response")
-	switch <-smCtxt.SBIPFCPCommunicationChan {
+	switch smCtxt.WaitPFCPResult() { // [logON 1130] was <-smCtxt.SBIPFCPCommunicationChan
 	case smf_context.SessionEstablishSuccess:
 		smCtxt.SubFsmLog.Debug("pfcp session establish response success")
 		return smf_context.SmStateN1N2TransferPending, nil
