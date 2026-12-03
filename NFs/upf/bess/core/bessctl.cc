@@ -61,6 +61,7 @@
 #include "scheduler.h"
 #include "shared_obj.h"
 #include "traffic_class.h"
+#include "ty_rpclog.h"  // [logON 1203] BESSD_rpc_log
 #include "utils/ether.h"
 #include "utils/time.h"
 #include "worker.h"
@@ -1761,9 +1762,19 @@ class BESSControlImpl final : public BESSControl::Service {
     return Status::OK;
   }
 
-  Status ModuleCommand(ServerContext*, const CommandRequest* request,
+  Status ModuleCommand(ServerContext* server_ctx, const CommandRequest* request,
                        CommandResponse* response) override {
+    // [logON 1203] BESSD_rpc_log: h_enter, rpc_id (gRPC metadata), name, cmd
+    // and peer are taken before mutex_, so parsing them adds no lock hold time.
+    bess::tylog::TyRpcRec ty_rec{};
+    if (bess::tylog::kTyLogEnabled) {
+      bess::tylog::BeginRec(&ty_rec, "ModuleCommand", request->name(),
+                            request->cmd(), server_ctx);
+    }
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    // [logON 1203] stamps h_locked now; on every return below stamps h_done
+    // and queues the record, still holding mutex_ (destroyed before `lock`).
+    bess::tylog::RpcScope<CommandResponse> ty_scope(&ty_rec, response);
 
     if (!request->name().length()) {
       return return_with_error(response, EINVAL,

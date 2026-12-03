@@ -6,7 +6,8 @@ set -euo pipefail
 
 TAR=${1:?usage: ./apply_aether_images.sh <aether-TAG.tar>}
 NFS="amf ausf udm udr pcf nrf nssf smf"           # same as build_aether_images.sh
-VALUES=/local/aether/aether-sdcore-values.yaml   # uploaded by Deploy_Aether_K8s.sh
+VALUES=/local/aether/aether-sdcore-values.yaml   # uploaded by Deploy_Aether_K8s.sh / Deploy_Aether_K8s_DPDK.sh
+UPF_DPDK_VALUES=/local/aether/aether-sdcore-values-upf-dpdk.yaml   # only there after Deploy_Aether_K8s_DPDK.sh
 
 # TAG comes from the file name build_aether_images.sh gave the tar: aether-<TAG>.tar
 name=$(basename "$TAR")
@@ -38,7 +39,10 @@ for nf in $NFS; do
   SETS="$SETS --set 5g-control-plane.images.tags.$nf=5gc-$nf:$TAG"
 done
 SETS="$SETS --set omec-user-plane.images.tags.bess=upf-bess:$TAG --set omec-user-plane.images.tags.pfcp=upf-pfcp:$TAG"
-helm -n aether-5gc upgrade sd-core oci://ghcr.io/omec-project/sd-core --version 6.1.2 -f "$VALUES" $SETS
+# Without the DPDK overlay this upgrade would turn a DPDK-mode UPF back to af_packet.
+VALUES_ARGS="-f $VALUES"
+[ -f "$UPF_DPDK_VALUES" ] && VALUES_ARGS="$VALUES_ARGS -f $UPF_DPDK_VALUES"
+helm -n aether-5gc upgrade sd-core oci://ghcr.io/omec-project/sd-core --version 6.1.2 $VALUES_ARGS $SETS
 
 # 3. Wait for the new pods, then for NRF registration
 for nf in $NFS; do

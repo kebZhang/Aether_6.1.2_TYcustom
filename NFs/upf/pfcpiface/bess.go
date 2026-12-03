@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/omec-project/upf-epc/internal/grpclog"
 	"github.com/omec-project/upf-epc/logger"
 	pb "github.com/omec-project/upf-epc/pfcpiface/bess_pb"
 	"github.com/prometheus/client_golang/prometheus"
@@ -187,8 +188,13 @@ func (b *bess) SendMsgToUPFWithCompletion(
 		return cause, true
 	}
 
+	batchStart := grpclog.Now() // [logON 1203] UPF_grpc_log batch line: before the first rule goroutine
+
 	ctx, cancel := context.WithTimeout(context.Background(), Timeout)
 	defer cancel()
+
+	// [logON 1203] every rpc line of this batch carries batch_id (unchanged ctx when off)
+	ctx, batchID := grpclog.WithBatch(ctx)
 
 	done := make(chan bool, calls)
 
@@ -232,6 +238,13 @@ func (b *bess) SendMsgToUPFWithCompletion(
 	}
 
 	completed, succeeded := b.GRPCJoin(calls, Timeout, done)
+	if grpclog.Enabled { // [logON 1203] UPF_grpc_log batch line
+		grpclog.Log(grpclog.Record{
+			Kind: grpclog.KindBatch, BatchID: batchID, Method: batchMethodName(method),
+			Calls: int32(calls), BatchStart: batchStart, JoinDone: grpclog.Now(),
+			Completed: completed, Succeeded: succeeded,
+		})
+	}
 	if !completed || !succeeded {
 		logger.BessLog.Errorln(errGRPCCallFailed)
 	}
@@ -245,6 +258,21 @@ func (b *bess) SendMsgToUPFWithCompletion(
 	}
 
 	return cause, completed
+}
+
+// batchMethodName is the method field of an UPF_grpc_log batch line [logON 1203].
+func batchMethodName(method upfMsgType) string {
+	switch method {
+	case upfMsgTypeAdd:
+		return "add"
+	case upfMsgTypeMod:
+		return "mod"
+	case upfMsgTypeDel:
+		return "del"
+	case upfMsgTypeClear:
+		return "clear"
+	}
+	return "unknown"
 }
 
 func (b *bess) Exit() {
@@ -978,7 +1006,12 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) {
 
 	b.endMarkerChan = make(chan []byte, 1024)
 
-	b.conn, err = grpc.NewClient(*bessIP, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
+	if grpclog.Enabled { // [logON 1203] UPF_grpc_log rpc line for every call to bessd
+		dialOpts = append(dialOpts, grpc.WithUnaryInterceptor(grpclog.UnaryInterceptor))
+	}
+
+	b.conn, err = grpc.NewClient(*bessIP, dialOpts...)
 	if err != nil {
 		logger.BessLog.Fatalln("did not connect:", err)
 	}
@@ -1130,6 +1163,7 @@ func (b *bess) processPDR(ctx context.Context, arg *anypb.Any, method upfMsgType
 
 func (b *bess) addPDR(ctx context.Context, done chan<- bool, p pdr) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 
@@ -1203,6 +1237,7 @@ func (b *bess) addPDR(ctx context.Context, done chan<- bool, p pdr) {
 
 func (b *bess) delPDR(ctx context.Context, done chan<- bool, p pdr) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 
@@ -1258,6 +1293,7 @@ func (b *bess) delPDR(ctx context.Context, done chan<- bool, p pdr) {
 
 func (b *bess) addQER(ctx context.Context, done chan<- bool, qer qer) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 
@@ -1395,6 +1431,7 @@ func (b *bess) addApplicationQER(ctx context.Context, gate uint64, srcIface uint
 
 func (b *bess) delQER(ctx context.Context, done chan<- bool, qer qer) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 
@@ -1520,6 +1557,7 @@ func (b *bess) setActionValue(f far) uint8 {
 
 func (b *bess) addFAR(ctx context.Context, done chan<- bool, far far) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 
@@ -1578,6 +1616,7 @@ func (b *bess) addFAR(ctx context.Context, done chan<- bool, far far) {
 
 func (b *bess) delFAR(ctx context.Context, done chan<- bool, far far) {
 	go func() {
+		ctx := grpclog.StartRule(ctx) // [logON 1203] g_id/g_start of this rule goroutine (UPF_grpc_log)
 		completed := false
 		defer func() { done <- completed }()
 

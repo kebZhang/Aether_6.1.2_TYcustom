@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/omec-project/upf-epc/internal/grpclog"
+	"github.com/omec-project/upf-epc/internal/pfcplog"
 	"github.com/omec-project/upf-epc/logger"
 )
 
@@ -106,6 +108,9 @@ func (p *PFCPIface) Run() {
 	go func() {
 		oscall := <-sig
 		logger.PfcpLog.Infof("system call received: %+v", oscall)
+		// [logON 1203] write out the queued TYcustom log lines before the process exits
+		pfcplog.Flush()
+		grpclog.Flush()
 		p.Stop()
 	}()
 

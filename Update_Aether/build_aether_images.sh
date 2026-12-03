@@ -17,8 +17,10 @@ HERE="$(cd "$(dirname "$0")" && pwd)"            # <repo>/Update_Aether
 SRC="$(dirname "$HERE")"                         # repo root = build context
 UPF_SRC="$SRC/NFs/upf"                           # omec-project/upf v2.6.3, its own Dockerfile and build context
 
-# Log switch: one "const Enabled = true|false" per NF in internal/accesslog/switch.go.
-# All 9 (8 NFs + upf) must agree. The tag is NOT changed: name logs-on / logs-off builds yourself.
+# Log switch: one "const Enabled = true|false" per NF in internal/accesslog/switch.go,
+# plus bessd's "constexpr bool kTyLogEnabled = true|false;" in NFs/upf/bess/core/ty_rpclog.h
+# [logON 1203]. All 10 (8 NFs + upf + bessd) must agree. The tag is NOT changed:
+# name logs-on / logs-off builds yourself.
 LOG=""
 for d in $NFS upf; do
   f="$SRC/NFs/$d/internal/accesslog/switch.go"
@@ -27,7 +29,11 @@ for d in $NFS upf; do
   [ -z "$LOG" ] || [ "$v" = "$LOG" ] || { echo "ERROR: log switch differs: $f is $v, earlier NFs are $LOG"; exit 1; }
   LOG=$v
 done
-echo "logs: Enabled = $LOG in all 9 (tag $TAG)"
+f="$UPF_SRC/bess/core/ty_rpclog.h"
+v=$(sed -n 's/^constexpr bool kTyLogEnabled = \(true\|false\);[[:space:]]*$/\1/p' "$f" 2>/dev/null || true)
+[ -n "$v" ] || { echo "ERROR: no 'constexpr bool kTyLogEnabled = true|false;' line in $f"; exit 1; }
+[ "$v" = "$LOG" ] || { echo "ERROR: log switch differs: $f is $v, the 9 switch.go are $LOG"; exit 1; }
+echo "logs: Enabled = $LOG in all 10 (8 NFs + upf + bessd) (tag $TAG)"
 
 # The BESS build runs ./build.py and copies bin/bessd, a symlink. A checkout
 # without symlinks / exec bits (e.g. a Windows copy) would give a broken image.
