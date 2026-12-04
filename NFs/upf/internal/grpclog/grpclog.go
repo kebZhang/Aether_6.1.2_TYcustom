@@ -30,8 +30,18 @@
 //	              (gRPC method, last path segment), name / cmd (bessd module
 //	              and command of a ModuleCommand), call_start, call_end,
 //	              grpc_code.
+//	kind "wire"   [logON 1204] one per gRPC call to bessd (wire.go, written
+//	              by the writer goroutine): rpc_id, conn_id / stream_id (the
+//	              TCP connection and HTTP/2 stream of the call), req_arrive
+//	              (the Write that put the last byte of the request into the
+//	              connection returned), rsp_arrive (the read that took the
+//	              last byte of the response off the connection returned),
+//	              rsp_end (trailers | data | rst | cancel: how the stream
+//	              ended; cancel = pfcpiface reset it, no rsp_arrive).
 //	event "dropped" the number of records lost to a full queue so far,
 //	              written when it changes.
+//	event "hpack_error" [logON 1204] the request headers of conn_id could not
+//	              be decoded (e.g. a dropped record); no more wire lines for it.
 //
 // A zero stamp is written as "".
 package grpclog
@@ -76,6 +86,7 @@ type Kind uint8
 const (
 	KindBatch Kind = iota + 1
 	KindRPC
+	KindWire // [logON 1204] wire.go
 )
 
 // Record is one line. Times are UnixNano, 0 = not reached. Copying it does not
@@ -95,6 +106,15 @@ type Record struct {
 
 	BatchStart, JoinDone       int64 // batch
 	GStart, CallStart, CallEnd int64 // rpc
+
+	// [logON 1204] wire: the events of one Write/Read on the connection to
+	// bessd (wire.go)
+	ConnID  uint64
+	WireAt  int64 // when that Write/Read returned
+	NEv     uint8
+	WireN   uint16
+	Ev      [wireMaxEvents]wireEvent
+	WireBuf [wireBufSize]byte
 }
 
 type (
@@ -286,6 +306,9 @@ func writerLoop() {
 }
 
 func appendRecord(b []byte, r *Record) []byte {
+	if r.Kind == KindWire { // [logON 1204] zero or more lines
+		return appendWire(b, r)
+	}
 	b = append(b, `{"nf":"`...)
 	b = append(b, srcNF...)
 	switch r.Kind {

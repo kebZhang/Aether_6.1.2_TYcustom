@@ -1009,6 +1009,8 @@ func (b *bess) SetUpfInfo(u *upf, conf *Conf) {
 	dialOpts := []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())}
 	if grpclog.Enabled { // [logON 1203] UPF_grpc_log rpc line for every call to bessd
 		dialOpts = append(dialOpts, grpc.WithUnaryInterceptor(grpclog.UnaryInterceptor))
+		// [logON 1204] UPF_grpc_log wire line: when each call's request reached bessd and its response came back
+		dialOpts = append(dialOpts, grpc.WithContextDialer(grpclog.Dial))
 	}
 
 	b.conn, err = grpc.NewClient(*bessIP, dialOpts...)
